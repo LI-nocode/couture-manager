@@ -1,16 +1,17 @@
-import 'dart:convert';
+import 'dart:async';
 
-import 'package:crypto/crypto.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
-import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart';
-import 'package:uuid/uuid.dart';
 
-const uid = Uuid();
+typedef Doc = Map<String, dynamic>;
 
-String pinHash(String s) => sha256.convert(utf8.encode('couture-manager::$s')).toString();
 String money(num n) => '${NumberFormat('#,##0', 'fr_FR').format(n)} FCFA';
 String nowIso() => DateTime.now().toIso8601String();
+String dayIso(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
+String shortDate(Object? iso) {
+  final s = '${iso ?? ''}';
+  return s.length >= 16 ? s.substring(0, 16).replaceFirst('T', ' ') : s;
+}
 
 /// Lit un montant saisi en français : « 1 500 », « 1500,5 », « 1500.5 ».
 double? parseAmount(String s) {
@@ -19,6 +20,9 @@ double? parseAmount(String s) {
   return double.tryParse(t);
 }
 
+num n(Object? v) => v is num ? v : 0;
+bool cancelled(Doc d) => d['cancelled'] == true;
+
 const statusLabels = {
   'A_FAIRE': 'À faire',
   'A_VALIDER': 'À valider',
@@ -26,16 +30,21 @@ const statusLabels = {
   'A_REPRENDRE': 'À reprendre',
   'EN_COURS': 'En cours',
   'TERMINEE': 'Terminée',
+  'ANNULEE': 'Annulée',
 };
 String statusLabel(Object? s) => statusLabels[s] ?? '${s ?? ''}';
 
 const roleLabels = {
-  'admin': 'Investisseur',
+  'admin': 'Administrateur',
   'manager': 'Gestionnaire',
   'cashier': 'Caissière',
   'tailor': 'Couturier',
 };
 String roleLabel(Object? r) => roleLabels[r] ?? '${r ?? ''}';
+
+const defaultGarments = ['Pantalon', 'Chemise', 'Tunique', 'Gilet', 'Jupe', 'Robe'];
+const incomeCategories = ['Avance client', 'Solde client', 'Vente prêt-à-porter', 'Apport', 'Autres recettes'];
+const expenseCategories = ['Loyer', 'Électricité', 'Entretien', 'Fournitures', 'Transport', 'Autres'];
 
 const measureFields = [
   'Dos', 'Épaules', 'Poitrine', 'Longueur manche', 'Tour manche', 'Longueur taille',
@@ -54,22 +63,20 @@ const garmentMeasures = <String, List<String>>{
 };
 
 /// Mesures non vides utiles pour un vêtement donné (toutes si le vêtement est inconnu).
-Map<String, String> measuresFor(String? measuresJson, String garment) {
-  final all = (jsonDecode(measuresJson ?? '{}') as Map<String, dynamic>?) ?? {};
-  final wanted = garmentMeasures[garment] ?? all.keys.toList();
+Map<String, String> measuresFor(Map? all, String garment) {
+  final m = all ?? const {};
+  final wanted = garmentMeasures[garment] ?? m.keys.map((k) => '$k').toList();
   return {
     for (final k in wanted)
-      if ((all[k] ?? '').toString().trim().isNotEmpty) k: all[k].toString().trim(),
+      if ('${m[k] ?? ''}'.trim().isNotEmpty) k: '${m[k]}'.trim(),
   };
 }
 
 /// Session de l'utilisateur connecté.
 class S {
-  static String id = '', name = '', role = '';
-  static bool get manager => role == 'manager' || role == 'admin';
-  static bool get cashier => role == 'cashier' || role == 'admin';
+  static String id = '', name = '', role = '', login = '';
   static bool get admin => role == 'admin';
-  static void clear() => id = name = role = '';
+  static void clear() => id = name = role = login = '';
 }
 
 /// Erreur métier affichée telle quelle à l'utilisateur.
@@ -80,220 +87,549 @@ class BusinessError implements Exception {
   String toString() => message;
 }
 
-const schema = [
-  'CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,role TEXT,pin TEXT,active INTEGER DEFAULT 1)',
-  'CREATE TABLE clients(id TEXT PRIMARY KEY,name TEXT,phone TEXT,notes TEXT,measures TEXT,created TEXT)',
-  'CREATE TABLE garments(id TEXT PRIMARY KEY,name TEXT,active INTEGER DEFAULT 1)',
-  'CREATE TABLE tariffs(id TEXT PRIMARY KEY,tailor TEXT,garment TEXT,cost REAL,UNIQUE(tailor,garment))',
-  'CREATE TABLE orders(id TEXT PRIMARY KEY,client TEXT,due TEXT,note TEXT,status TEXT,created TEXT)',
-  'CREATE TABLE items(id TEXT PRIMARY KEY,order_id TEXT,garment TEXT,tailor TEXT,qty INTEGER,cost REAL,measures_snapshot TEXT)',
-  'CREATE TABLE production(id TEXT PRIMARY KEY,item_id TEXT,tailor TEXT,declared INTEGER DEFAULT 0,accepted INTEGER DEFAULT 0,status TEXT,note TEXT,declared_at TEXT,validated_at TEXT,validated_by TEXT)',
-  'CREATE TABLE payments(id TEXT PRIMARY KEY,production TEXT,amount REAL,method TEXT,reference TEXT,paid_at TEXT,paid_by TEXT)',
-  'CREATE TABLE cash(id TEXT PRIMARY KEY,kind TEXT,category TEXT,amount REAL,description TEXT,method TEXT,created TEXT,created_by TEXT)',
-  'CREATE TABLE audit(id TEXT PRIMARY KEY,user_id TEXT,action TEXT,entity TEXT,entity_id TEXT,details TEXT,created TEXT)',
-  'CREATE TABLE sync_queue(id TEXT PRIMARY KEY,entity TEXT,entity_id TEXT,action TEXT,payload TEXT,created TEXT,synced INTEGER DEFAULT 0)',
-];
+/// Commande probablement saisie deux fois.
+class DuplicateOrder extends BusinessError {
+  DuplicateOrder(super.message);
+}
+
+/// Période de dates incluses ; null = sans limite.
+class Period {
+  final DateTime? from, to;
+  const Period(this.from, this.to);
+  static const all = Period(null, null);
+
+  factory Period.today() {
+    final d = DateTime.now();
+    return Period(d, d);
+  }
+  factory Period.lastDays(int days) {
+    final d = DateTime.now();
+    return Period(d.subtract(Duration(days: days - 1)), d);
+  }
+  factory Period.thisMonth() {
+    final d = DateTime.now();
+    return Period(DateTime(d.year, d.month, 1), d);
+  }
+
+  String? get fromIso => from == null ? null : DateTime(from!.year, from!.month, from!.day).toIso8601String();
+  String? get toIso => to == null ? null : DateTime(to!.year, to!.month, to!.day).add(const Duration(days: 1)).toIso8601String();
+
+  bool contains(Object? iso) {
+    if (iso is! String || iso.isEmpty) return false;
+    return (fromIso == null || iso.compareTo(fromIso!) >= 0) && (toIso == null || iso.compareTo(toIso!) < 0);
+  }
+
+  String get label {
+    final f = DateFormat('dd/MM/yyyy');
+    if (from == null && to == null) return 'Toutes les dates';
+    if (from == null) return "Jusqu'au ${f.format(to!)}";
+    if (to == null) return 'Depuis le ${f.format(from!)}';
+    if (dayIso(from!) == dayIso(to!)) return 'Le ${f.format(from!)}';
+    return 'Du ${f.format(from!)} au ${f.format(to!)}';
+  }
+}
+
+/// Bilan d'activité et de caisse sur une période.
+class Bilan {
+  final Period period;
+  double income = 0, expense = 0, tailorPayments = 0, laborValidated = 0, owedNow = 0;
+  int ordersCreated = 0, piecesOrdered = 0, ordersValidated = 0, piecesAccepted = 0, ordersCancelled = 0, cashCancelled = 0;
+  final Map<String, double> incomeByCategory = {}, expenseByCategory = {};
+  final Map<String, int> piecesByTailor = {};
+  Bilan(this.period);
+
+  double get balance => income - expense;
+
+  String asText() {
+    final b = StringBuffer()
+      ..writeln('BILAN COUTURE MANAGER')
+      ..writeln(period.label)
+      ..writeln()
+      ..writeln('Recettes : ${money(income)}');
+    incomeByCategory.forEach((k, v) => b.writeln('  - $k : ${money(v)}'));
+    b.writeln('Dépenses : ${money(expense)}');
+    expenseByCategory.forEach((k, v) => b.writeln('  - $k : ${money(v)}'));
+    b
+      ..writeln('Solde : ${money(balance)}')
+      ..writeln()
+      ..writeln('Commandes enregistrées : $ordersCreated ($piecesOrdered pièces)')
+      ..writeln('Commandes validées : $ordersValidated ($piecesAccepted pièces acceptées)')
+      ..writeln('Main-d\'œuvre validée : ${money(laborValidated)}')
+      ..writeln('Payé aux couturiers : ${money(tailorPayments)}')
+      ..writeln('Reste dû aux couturiers (à ce jour) : ${money(owedNow)}');
+    if (piecesByTailor.isNotEmpty) {
+      b.writeln('Pièces acceptées par couturier :');
+      piecesByTailor.forEach((k, v) => b.writeln('  - $k : $v'));
+    }
+    if (ordersCancelled + cashCancelled > 0) {
+      b.writeln('Annulations : $ordersCancelled commande(s), $cashCancelled mouvement(s) de caisse');
+    }
+    return b.toString();
+  }
+}
 
 class DB {
   DB._();
   static final i = DB._();
-  late Database d;
 
-  /// [factory] et [path] permettent les tests (sqflite_common_ffi, base en mémoire).
-  Future<void> init({DatabaseFactory? factory, String? path}) async {
-    final f = factory ?? databaseFactory;
-    final dbPath = path ?? p.join(await f.getDatabasesPath(), 'couture_manager.db');
-    d = await f.openDatabase(dbPath, options: OpenDatabaseOptions(version: 2, onCreate: _create, onUpgrade: _upgrade));
+  late FirebaseFirestore fs;
+
+  /// Appelé quand une écriture faite hors ligne est refusée plus tard par le serveur.
+  void Function(String message)? onSyncError;
+
+  CollectionReference<Doc> col(String name) => fs.collection(name);
+
+  static Doc withId(DocumentSnapshot<Doc> d) => {...?d.data(), 'id': d.id};
+  static List<Doc> docs(QuerySnapshot<Doc> s) => s.docs.map(withId).toList();
+
+  Future<List<Doc>> list(Query<Doc> q) async => docs(await q.get());
+
+  Future<Doc?> get(String collection, String id) async {
+    final s = await col(collection).doc(id).get();
+    return s.exists ? withId(s) : null;
   }
 
-  static Future<void> _create(Database db, int v) async {
-    for (final q in schema) {
-      await db.execute(q);
+  Future<Doc> _must(String collection, String id, String what) async {
+    final d = await get(collection, id);
+    if (d == null) throw BusinessError('$what introuvable.');
+    return d;
+  }
+
+  /// Filtre une requête sur une période (champ texte ISO), du plus récent au plus ancien.
+  static Query<Doc> inPeriod(Query<Doc> q, String field, Period p) {
+    if (p.fromIso != null) q = q.where(field, isGreaterThanOrEqualTo: p.fromIso);
+    if (p.toIso != null) q = q.where(field, isLessThan: p.toIso);
+    return q.orderBy(field, descending: true);
+  }
+
+  void _require(List<String> roles) {
+    if (!roles.contains(S.role)) throw BusinessError('Action non autorisée pour le rôle ${roleLabel(S.role)}.');
+  }
+
+  void _audit(WriteBatch b, String action, String entity, String id, String details) {
+    b.set(col('audit').doc(), {
+      'user': S.id,
+      'userName': S.name,
+      'action': action,
+      'entity': entity,
+      'entityId': id,
+      'details': details,
+      'created': nowIso(),
+    });
+  }
+
+  /// Hors ligne, Firestore garde l'écriture sur l'appareil et l'envoie au retour du réseau :
+  /// on n'attend pas la confirmation du serveur plus de quelques secondes.
+  Future<void> _commit(WriteBatch b) async {
+    final f = b.commit();
+    try {
+      await f.timeout(const Duration(seconds: 4));
+    } on TimeoutException {
+      unawaited(f.catchError((Object e) => onSyncError?.call('Une opération a été refusée par le serveur : $e')));
     }
-    for (final u in [
-      ['admin', 'Investisseur', 'admin'],
-      ['manager', 'Gestionnaire', 'manager'],
-      ['cashier', 'Caissière', 'cashier'],
-      ['tailor1', 'Couturier A', 'tailor'],
-    ]) {
-      await db.insert('users', {'id': u[0], 'name': u[1], 'role': u[2], 'pin': pinHash('1234')});
+  }
+
+  // ---------- Installation et équipe ----------
+
+  Future<bool> isSetupDone() async => (await col('meta').doc('setup').get()).exists;
+
+  /// Premier lancement : crée la fiche du premier administrateur et les vêtements de base.
+  Future<void> setupFirstAdmin(String uid, String login, String name) async {
+    final b = fs.batch();
+    b.set(col('users').doc(uid), {'login': login, 'name': name, 'role': 'admin', 'active': true, 'created': nowIso()});
+    b.set(col('meta').doc('setup'), {'created': nowIso(), 'by': uid});
+    await b.commit();
+    S.id = uid;
+    S.name = name;
+    S.role = 'admin';
+    S.login = login;
+    final g = fs.batch();
+    for (final name in defaultGarments) {
+      g.set(col('garments').doc(), {'name': name, 'active': true});
     }
-    for (final g in ['Pantalon', 'Chemise', 'Tunique', 'Gilet', 'Jupe', 'Robe']) {
-      await db.insert('garments', {'id': uid.v4(), 'name': g});
-    }
+    _audit(g, 'SETUP', 'app', uid, 'Installation par $name');
+    await _commit(g);
   }
 
-  static Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) await db.execute('ALTER TABLE items ADD COLUMN measures_snapshot TEXT');
-  }
+  static final loginPattern = RegExp(r'^[a-z0-9._-]{3,20}$');
+  static final pinPattern = RegExp(r'^\d{4,6}$');
 
-  Future<void> close() => d.close();
-
-  Future<List<Map<String, Object?>>> q(String sql, [List<Object?> a = const []]) => d.rawQuery(sql, a);
-
-  Future<void> log(String action, String entity, String id, String details, [DatabaseExecutor? ex]) async {
-    final e = ex ?? d;
-    final now = nowIso();
-    await e.insert('audit', {'id': uid.v4(), 'user_id': S.id, 'action': action, 'entity': entity, 'entity_id': id, 'details': details, 'created': now});
-    await e.insert('sync_queue', {'id': uid.v4(), 'entity': entity, 'entity_id': id, 'action': action, 'payload': jsonEncode({'details': details}), 'created': now});
-  }
-
-  // ---------- Authentification et équipe ----------
-
-  /// Renvoie l'utilisateur si le PIN est bon et le compte actif, sinon null.
-  Future<Map<String, Object?>?> authenticate(String userId, String pin) async {
-    final r = await q('SELECT * FROM users WHERE id=? AND active=1', [userId]);
-    if (r.isEmpty || r.first['pin'] != pinHash(pin)) return null;
-    return r.first;
-  }
-
-  Future<String> createUser(String name, String role, String pin) async {
+  /// Vérifie les données d'un nouveau compte avant sa création dans Firebase Auth.
+  Future<void> checkNewUser(String login, String name, String role, String pin) async {
+    _require(['admin']);
     if (name.trim().isEmpty) throw BusinessError('Le nom est obligatoire.');
+    if (!loginPattern.hasMatch(login)) throw BusinessError('Identifiant : 3 à 20 caractères parmi a-z, 0-9, point, tiret.');
     if (!roleLabels.containsKey(role)) throw BusinessError('Rôle inconnu.');
-    if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) throw BusinessError('Le PIN doit contenir 4 à 6 chiffres.');
-    final id = uid.v4();
-    await d.insert('users', {'id': id, 'name': name.trim(), 'role': role, 'pin': pinHash(pin)});
-    await log('CREATE', 'user', id, '${name.trim()} $role');
-    return id;
+    if (!pinPattern.hasMatch(pin)) throw BusinessError('Le PIN doit contenir 4 à 6 chiffres.');
+    if ((await col('users').where('login', isEqualTo: login).get()).docs.isNotEmpty) {
+      throw BusinessError('L\'identifiant « $login » est déjà utilisé.');
+    }
   }
 
-  Future<void> setUserActive(String id, bool active) async {
-    if (id == S.id && !active) throw BusinessError('Vous ne pouvez pas désactiver votre propre compte.');
-    await d.update('users', {'active': active ? 1 : 0}, where: 'id=?', whereArgs: [id]);
-    await log(active ? 'ENABLE' : 'DISABLE', 'user', id, active ? 'Compte réactivé' : 'Compte désactivé');
+  Future<void> createUserDoc(String uid, String login, String name, String role) async {
+    _require(['admin']);
+    final b = fs.batch();
+    b.set(col('users').doc(uid), {'login': login, 'name': name.trim(), 'role': role, 'active': true, 'created': nowIso()});
+    _audit(b, 'CREATE', 'user', uid, '${name.trim()} ($login) ${roleLabel(role)}');
+    await _commit(b);
   }
 
-  Future<void> changePin(String id, String pin) async {
-    if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) throw BusinessError('Le PIN doit contenir 4 à 6 chiffres.');
-    await d.update('users', {'pin': pinHash(pin)}, where: 'id=?', whereArgs: [id]);
-    await log('PIN', 'user', id, 'PIN modifié');
+  Future<void> setUserActive(String uid, bool active) async {
+    _require(['admin']);
+    if (uid == S.id && !active) throw BusinessError('Vous ne pouvez pas désactiver votre propre compte.');
+    final b = fs.batch();
+    b.update(col('users').doc(uid), {'active': active});
+    _audit(b, active ? 'ENABLE' : 'DISABLE', 'user', uid, active ? 'Compte réactivé' : 'Compte désactivé');
+    await _commit(b);
   }
 
   // ---------- Clients et tarifs ----------
 
-  Future<String> createClient({required String name, String phone = '', String notes = '', Map<String, String> measures = const {}}) async {
-    if (name.trim().isEmpty) throw BusinessError('Le nom du client est obligatoire.');
-    for (final e in measures.entries) {
-      if (e.value.trim().isNotEmpty && (parseAmount(e.value) == null || parseAmount(e.value)! <= 0)) {
-        throw BusinessError('Mesure « ${e.key} » invalide : ${e.value}');
-      }
+  Map<String, String> _measures(Map<String, String> m) {
+    final out = <String, String>{};
+    for (final e in m.entries) {
+      final v = e.value.trim().replaceAll(',', '.');
+      if (v.isEmpty) continue;
+      final x = double.tryParse(v);
+      if (x == null || x <= 0) throw BusinessError('Mesure « ${e.key} » invalide : ${e.value}');
+      out[e.key] = v;
     }
-    final id = uid.v4();
-    await d.insert('clients', {
-      'id': id,
-      'name': name.trim(),
-      'phone': phone.trim(),
-      'notes': notes.trim(),
-      'measures': jsonEncode({for (final e in measures.entries) e.key: e.value.trim().replaceAll(',', '.')}),
-      'created': nowIso(),
-    });
-    await log('CREATE', 'client', id, name.trim());
-    return id;
+    return out;
   }
 
+  Future<String> createClient({required String name, String phone = '', String notes = '', Map<String, String> measures = const {}}) async {
+    _require(['admin', 'manager']);
+    if (name.trim().isEmpty) throw BusinessError('Le nom du client est obligatoire.');
+    final ref = col('clients').doc();
+    final b = fs.batch();
+    b.set(ref, {'name': name.trim(), 'phone': phone.trim(), 'notes': notes.trim(), 'measures': _measures(measures), 'created': nowIso(), 'createdBy': S.id});
+    _audit(b, 'CREATE', 'client', ref.id, name.trim());
+    await _commit(b);
+    return ref.id;
+  }
+
+  Future<void> updateClient(String id, {required String name, String phone = '', String notes = '', Map<String, String> measures = const {}}) async {
+    _require(['admin', 'manager']);
+    if (name.trim().isEmpty) throw BusinessError('Le nom du client est obligatoire.');
+    final b = fs.batch();
+    b.update(col('clients').doc(id), {'name': name.trim(), 'phone': phone.trim(), 'notes': notes.trim(), 'measures': _measures(measures)});
+    _audit(b, 'UPDATE', 'client', id, name.trim());
+    await _commit(b);
+  }
+
+  /// Suppression d'un client saisi par erreur (fiche conservée, marquée annulée).
+  Future<void> cancelClient(String id, String reason) async {
+    _require(['admin']);
+    if (reason.trim().isEmpty) throw BusinessError('Indiquez le motif de la suppression.');
+    final c = await _must('clients', id, 'Client');
+    final open = (await list(col('orders').where('client', isEqualTo: id))).where((o) => !cancelled(o)).length;
+    if (open > 0) throw BusinessError('Ce client a $open commande(s) active(s) : supprimez-les d\'abord.');
+    final b = fs.batch();
+    b.update(col('clients').doc(id), {'cancelled': true, 'cancelReason': reason.trim(), 'cancelledAt': nowIso(), 'cancelledBy': S.id});
+    _audit(b, 'DELETE', 'client', id, '${c['name']} — ${reason.trim()}');
+    await _commit(b);
+  }
+
+  static String tariffId(String tailor, String garment) => '${tailor}_$garment';
+
   Future<void> setTariff(String tailor, String garment, double cost) async {
-    if (cost < 0) throw BusinessError('Le tarif ne peut pas être négatif.');
-    await d.insert('tariffs', {'id': uid.v4(), 'tailor': tailor, 'garment': garment, 'cost': cost}, conflictAlgorithm: ConflictAlgorithm.replace);
-    await log('TARIFF', 'tariff', '${tailor}_$garment', money(cost));
+    _require(['admin', 'manager']);
+    if (cost <= 0) throw BusinessError('Le tarif doit être supérieur à 0.');
+    final b = fs.batch();
+    b.set(col('tariffs').doc(tariffId(tailor, garment)), {'tailor': tailor, 'garment': garment, 'cost': cost, 'updated': nowIso()});
+    _audit(b, 'TARIFF', 'tariff', tariffId(tailor, garment), money(cost));
+    await _commit(b);
   }
 
   // ---------- Commandes et production ----------
 
-  Future<String> createOrder({required String client, required String garment, required String tailor, required int qty, required String due, String note = ''}) async {
+  Future<String> createOrder({
+    required String client,
+    required String garment,
+    required String tailor,
+    required int qty,
+    required String due,
+    String note = '',
+    bool allowDuplicate = false,
+  }) async {
+    _require(['admin', 'manager']);
     if (qty <= 0) throw BusinessError('La quantité doit être supérieure à 0.');
-    final dueDate = DateTime.tryParse(due);
-    if (dueDate == null || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(due)) throw BusinessError('Date limite invalide (format AAAA-MM-JJ).');
-    final ts = await q('SELECT cost FROM tariffs WHERE tailor=? AND garment=?', [tailor, garment]);
-    if (ts.isEmpty || (ts.first['cost'] as num) <= 0) {
-      throw BusinessError('Aucun tarif défini pour ce couturier et ce vêtement. Renseignez-le dans « Tarifs ».');
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(due) || DateTime.tryParse(due) == null) {
+      throw BusinessError('Date limite invalide (format AAAA-MM-JJ).');
     }
-    final cost = (ts.first['cost'] as num).toDouble();
-    final cm = await q('SELECT measures FROM clients WHERE id=?', [client]);
-    if (cm.isEmpty) throw BusinessError('Client introuvable.');
-    final snap = (cm.first['measures'] as String?) ?? '{}';
-    final oid = uid.v4(), iid = uid.v4(), pid = uid.v4();
-    await d.transaction((tx) async {
-      await tx.insert('orders', {'id': oid, 'client': client, 'due': due, 'note': note.trim(), 'status': 'EN_COURS', 'created': nowIso()});
-      await tx.insert('items', {'id': iid, 'order_id': oid, 'garment': garment, 'tailor': tailor, 'qty': qty, 'cost': cost, 'measures_snapshot': snap});
-      await tx.insert('production', {'id': pid, 'item_id': iid, 'tailor': tailor, 'status': 'A_FAIRE'});
-      await log('ASSIGN', 'order', oid, 'Quantité $qty, couturier $tailor', tx);
-    });
-    return oid;
-  }
-
-  Future<Map<String, Object?>> _production(String pid) async {
-    final r = await q('SELECT p.*,i.qty,i.cost,i.order_id FROM production p JOIN items i ON i.id=p.item_id WHERE p.id=?', [pid]);
-    if (r.isEmpty) throw BusinessError('Production introuvable.');
-    return r.first;
-  }
-
-  Future<void> declare(String pid, int n) async {
-    final r = await _production(pid);
-    if (r['status'] == 'VALIDE') throw BusinessError('Ce travail est déjà validé.');
-    if (S.role == 'tailor' && r['tailor'] != S.id) throw BusinessError('Ce travail ne vous est pas affecté.');
-    if (n < 0 || n > (r['qty'] as int)) throw BusinessError('Quantité invalide (0 à ${r['qty']}).');
-    await d.update('production', {'declared': n, 'status': 'A_VALIDER', 'declared_at': nowIso()}, where: 'id=?', whereArgs: [pid]);
-    await log('DECLARE', 'production', pid, 'Quantité déclarée $n');
-  }
-
-  Future<void> validate(String pid, int accepted) async {
-    final r = await _production(pid);
-    if (r['status'] != 'A_VALIDER') throw BusinessError('Cette production n\'est pas en attente de validation.');
-    if (accepted < 0 || accepted > (r['declared'] as int)) throw BusinessError('Quantité acceptée invalide (0 à ${r['declared']}).');
-    await d.transaction((tx) async {
-      await tx.update('production', {'accepted': accepted, 'status': 'VALIDE', 'validated_at': nowIso(), 'validated_by': S.id}, where: 'id=?', whereArgs: [pid]);
-      final open = await tx.rawQuery("SELECT COUNT(*) n FROM production p JOIN items i ON i.id=p.item_id WHERE i.order_id=? AND p.status<>'VALIDE'", [r['order_id']]);
-      if ((open.first['n'] as int) == 0) {
-        await tx.update('orders', {'status': 'TERMINEE'}, where: 'id=?', whereArgs: [r['order_id']]);
+    final c = await _must('clients', client, 'Client');
+    final g = await _must('garments', garment, 'Vêtement');
+    final t = await _must('users', tailor, 'Couturier');
+    final tariff = await get('tariffs', tariffId(tailor, garment));
+    if (tariff == null || n(tariff['cost']) <= 0) {
+      throw BusinessError('Aucun tarif défini pour ${t['name']} et ${g['name']}. Renseignez-le dans « Tarifs ».');
+    }
+    if (!allowDuplicate) {
+      final since = DateTime.now().subtract(const Duration(days: 1)).toIso8601String();
+      final same = (await list(col('orders').where('client', isEqualTo: client))).where((o) =>
+          !cancelled(o) && o['garment'] == garment && o['tailor'] == tailor && o['qty'] == qty && '${o['created']}'.compareTo(since) >= 0);
+      if (same.isNotEmpty) {
+        throw DuplicateOrder('Une commande identique (${c['name']}, $qty ${g['name']}, ${t['name']}) a déjà été enregistrée le ${shortDate(same.first['created'])}.');
       }
-      await log('VALIDATE', 'production', pid, 'Accepté : $accepted', tx);
+    }
+    final ref = col('orders').doc();
+    final b = fs.batch();
+    b.set(ref, {
+      'client': client,
+      'clientName': c['name'],
+      'garment': garment,
+      'garmentName': g['name'],
+      'tailor': tailor,
+      'tailorName': t['name'],
+      'qty': qty,
+      'cost': n(tariff['cost']),
+      'measures': c['measures'] ?? {},
+      'due': due,
+      'note': note.trim(),
+      'status': 'EN_COURS',
+      'pstatus': 'A_FAIRE',
+      'declared': 0,
+      'accepted': 0,
+      'paid': 0,
+      'created': nowIso(),
+      'createdBy': S.id,
+      'cancelled': false,
     });
+    _audit(b, 'ASSIGN', 'order', ref.id, '${c['name']} • $qty ${g['name']} → ${t['name']}');
+    await _commit(b);
+    return ref.id;
   }
 
-  Future<void> reject(String pid, [String note = '']) async {
-    final r = await _production(pid);
-    if (r['status'] != 'A_VALIDER') throw BusinessError('Cette production n\'est pas en attente de validation.');
-    await d.update('production', {'accepted': 0, 'status': 'A_REPRENDRE', 'note': note, 'validated_at': nowIso(), 'validated_by': S.id}, where: 'id=?', whereArgs: [pid]);
-    await log('REJECT', 'production', pid, note.isEmpty ? 'À reprendre' : 'À reprendre : $note');
+  Future<Doc> _order(String id) async {
+    final o = await _must('orders', id, 'Commande');
+    if (cancelled(o)) throw BusinessError('Cette commande a été annulée.');
+    return o;
+  }
+
+  Future<void> declare(String id, int qty) async {
+    final o = await _order(id);
+    if (o['pstatus'] == 'VALIDE') throw BusinessError('Ce travail est déjà validé.');
+    if (S.role == 'tailor' && o['tailor'] != S.id) throw BusinessError('Ce travail ne vous est pas affecté.');
+    if (qty < 0 || qty > n(o['qty'])) throw BusinessError('Quantité invalide (0 à ${o['qty']}).');
+    final b = fs.batch();
+    b.update(col('orders').doc(id), {'declared': qty, 'pstatus': 'A_VALIDER', 'declaredAt': nowIso()});
+    _audit(b, 'DECLARE', 'order', id, 'Quantité déclarée $qty');
+    await _commit(b);
+  }
+
+  Future<void> validate(String id, int accepted) async {
+    _require(['admin', 'manager']);
+    final o = await _order(id);
+    if (o['pstatus'] != 'A_VALIDER') throw BusinessError('Cette production n\'est pas en attente de validation.');
+    if (accepted < 0 || accepted > n(o['declared'])) throw BusinessError('Quantité acceptée invalide (0 à ${o['declared']}).');
+    final b = fs.batch();
+    b.update(col('orders').doc(id), {'accepted': accepted, 'pstatus': 'VALIDE', 'status': 'TERMINEE', 'validatedAt': nowIso(), 'validatedBy': S.id});
+    _audit(b, 'VALIDATE', 'order', id, 'Accepté : $accepted');
+    await _commit(b);
+  }
+
+  Future<void> reject(String id, [String note = '']) async {
+    _require(['admin', 'manager']);
+    final o = await _order(id);
+    if (o['pstatus'] != 'A_VALIDER') throw BusinessError('Cette production n\'est pas en attente de validation.');
+    final b = fs.batch();
+    b.update(col('orders').doc(id), {'accepted': 0, 'pstatus': 'A_REPRENDRE', 'prodNote': note.trim(), 'rejectedAt': nowIso(), 'validatedBy': S.id});
+    _audit(b, 'REJECT', 'order', id, note.trim().isEmpty ? 'À reprendre' : 'À reprendre : ${note.trim()}');
+    await _commit(b);
+  }
+
+  /// Correction d'une commande par l'administrateur.
+  Future<void> updateOrder(String id, {required int qty, required String due, required String note, required double cost}) async {
+    _require(['admin']);
+    final o = await _order(id);
+    if (qty <= 0) throw BusinessError('La quantité doit être supérieure à 0.');
+    if (qty < n(o['declared'])) throw BusinessError('La quantité ne peut pas être inférieure à la quantité déjà déclarée (${o['declared']}).');
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(due) || DateTime.tryParse(due) == null) throw BusinessError('Date limite invalide.');
+    if (cost <= 0) throw BusinessError('Le tarif doit être supérieur à 0.');
+    if (n(o['accepted']) * cost < n(o['paid'])) {
+      throw BusinessError('Avec ce tarif, le couturier aurait reçu plus que dû (déjà payé ${money(n(o['paid']))}). Annulez d\'abord le paiement en trop.');
+    }
+    final changes = <String>[
+      if (qty != n(o['qty'])) 'quantité ${o['qty']} → $qty',
+      if (due != o['due']) 'échéance ${o['due']} → $due',
+      if (cost != n(o['cost'])) 'tarif ${money(n(o['cost']))} → ${money(cost)}',
+      if (note.trim() != (o['note'] ?? '')) 'instructions modifiées',
+    ];
+    if (changes.isEmpty) return;
+    final b = fs.batch();
+    b.update(col('orders').doc(id), {'qty': qty, 'due': due, 'note': note.trim(), 'cost': cost, 'updated': nowIso(), 'updatedBy': S.id});
+    _audit(b, 'UPDATE', 'order', id, '${o['clientName']} : ${changes.join(', ')}');
+    await _commit(b);
+  }
+
+  /// Suppression d'une commande saisie par erreur (doublon…) : la commande et ses paiements
+  /// sont annulés et sortent des totaux, mais restent visibles dans le journal.
+  Future<void> cancelOrder(String id, String reason) async {
+    _require(['admin']);
+    if (reason.trim().isEmpty) throw BusinessError('Indiquez le motif de la suppression.');
+    final o = await _order(id);
+    final pays = (await list(col('payments').where('order', isEqualTo: id))).where((p) => !cancelled(p)).toList();
+    final cash = (await list(col('cash').where('order', isEqualTo: id))).where((c) => !cancelled(c)).toList();
+    final stamp = {'cancelled': true, 'cancelReason': reason.trim(), 'cancelledAt': nowIso(), 'cancelledBy': S.id};
+    final b = fs.batch();
+    b.update(col('orders').doc(id), {...stamp, 'status': 'ANNULEE', 'paid': 0});
+    for (final p in pays) {
+      b.update(col('payments').doc(p['id']), stamp);
+    }
+    for (final c in cash) {
+      b.update(col('cash').doc(c['id']), stamp);
+    }
+    final refund = pays.fold<num>(0, (s, p) => s + n(p['amount']));
+    _audit(b, 'DELETE', 'order', id,
+        '${o['clientName']} • ${o['qty']} ${o['garmentName']} — ${reason.trim()}${refund > 0 ? ' (paiements annulés : ${money(refund)})' : ''}');
+    await _commit(b);
   }
 
   // ---------- Caisse ----------
 
-  Future<double> amountDue(String pid) async {
-    final r = await q('SELECT p.accepted,p.status,i.cost,(SELECT COALESCE(SUM(amount),0) FROM payments WHERE production=p.id) paid FROM production p JOIN items i ON i.id=p.item_id WHERE p.id=?', [pid]);
-    if (r.isEmpty) throw BusinessError('Production introuvable.');
-    final x = r.first;
-    if (x['status'] != 'VALIDE') return 0;
-    return (x['accepted'] as num) * (x['cost'] as num) - (x['paid'] as num).toDouble();
-  }
+  static double dueOf(Doc o) => cancelled(o) || o['pstatus'] != 'VALIDE' ? 0 : (n(o['accepted']) * n(o['cost']) - n(o['paid'])).toDouble();
 
-  Future<void> pay(String pid, double amount, String method, [String reference = '']) async {
+  Future<void> pay(String orderId, double amount, String method, [String reference = '']) async {
+    _require(['admin', 'cashier']);
     if (!['CASH', 'MOBILE_MONEY'].contains(method)) throw BusinessError('Mode de paiement inconnu.');
     if (method == 'MOBILE_MONEY' && reference.trim().isEmpty) throw BusinessError('La référence de transaction Mobile Money est obligatoire.');
-    final due = await amountDue(pid);
+    final o = await _order(orderId);
+    final due = dueOf(o);
     if (due <= 0) throw BusinessError('Rien à payer pour ce travail.');
     if (amount <= 0 || amount > due + 0.001) throw BusinessError('Montant invalide (maximum ${money(due)}).');
-    final info = await q('SELECT u.name tailor,g.name garment FROM production p JOIN items i ON i.id=p.item_id JOIN garments g ON g.id=i.garment JOIN users u ON u.id=p.tailor WHERE p.id=?', [pid]);
-    final desc = info.isEmpty ? '' : '${info.first['tailor']} - ${info.first['garment']}';
-    await d.transaction((tx) async {
-      await tx.insert('payments', {'id': uid.v4(), 'production': pid, 'amount': amount, 'method': method, 'reference': reference.trim(), 'paid_at': nowIso(), 'paid_by': S.id});
-      await tx.insert('cash', {'id': uid.v4(), 'kind': 'OUT', 'category': 'Paiement couturier', 'amount': amount, 'description': desc, 'method': method, 'created': nowIso(), 'created_by': S.id});
-      await log('PAY', 'production', pid, '${money(amount)} / $method', tx);
+    final pay = col('payments').doc();
+    final b = fs.batch();
+    b.set(pay, {
+      'order': orderId,
+      'tailor': o['tailor'],
+      'tailorName': o['tailorName'],
+      'amount': amount,
+      'method': method,
+      'reference': reference.trim(),
+      'paidAt': nowIso(),
+      'paidBy': S.id,
+      'cancelled': false,
     });
+    b.set(col('cash').doc(), {
+      'kind': 'OUT',
+      'category': 'Paiement couturier',
+      'amount': amount,
+      'description': '${o['tailorName']} - ${o['garmentName']} (${o['clientName']})',
+      'method': method,
+      'order': orderId,
+      'payment': pay.id,
+      'created': nowIso(),
+      'createdBy': S.id,
+      'cancelled': false,
+    });
+    b.update(col('orders').doc(orderId), {'paid': FieldValue.increment(amount)});
+    _audit(b, 'PAY', 'order', orderId, '${o['tailorName']} : ${money(amount)} / $method');
+    await _commit(b);
   }
 
   Future<String> addCash({required String kind, required String category, required double amount, String description = '', String method = 'CASH'}) async {
+    _require(['admin', 'cashier']);
     if (kind != 'IN' && kind != 'OUT') throw BusinessError('Type de mouvement inconnu.');
     if (amount <= 0) throw BusinessError('Le montant doit être supérieur à 0.');
-    final id = uid.v4();
-    await d.insert('cash', {'id': id, 'kind': kind, 'category': category, 'amount': amount, 'description': description.trim(), 'method': method, 'created': nowIso(), 'created_by': S.id});
-    await log(kind == 'IN' ? 'INCOME' : 'EXPENSE', 'cash', id, '$category ${money(amount)}');
-    return id;
+    final ref = col('cash').doc();
+    final b = fs.batch();
+    b.set(ref, {
+      'kind': kind,
+      'category': category,
+      'amount': amount,
+      'description': description.trim(),
+      'method': method,
+      'created': nowIso(),
+      'createdBy': S.id,
+      'cancelled': false,
+    });
+    _audit(b, kind == 'IN' ? 'INCOME' : 'EXPENSE', 'cash', ref.id, '$category ${money(amount)}');
+    await _commit(b);
+    return ref.id;
   }
 
-  Future<Map<String, num>> totals() async {
-    final r = await q("SELECT (SELECT COALESCE(SUM(amount),0) FROM cash WHERE kind='IN') inc,(SELECT COALESCE(SUM(amount),0) FROM cash WHERE kind='OUT') out");
-    final inc = r.first['inc'] as num, out = r.first['out'] as num;
+  /// Correction d'un mouvement de caisse par l'administrateur.
+  Future<void> updateCash(String id, {required double amount, required String category, required String description}) async {
+    _require(['admin']);
+    final c = await _must('cash', id, 'Mouvement');
+    if (cancelled(c)) throw BusinessError('Ce mouvement a été annulé.');
+    if (c['payment'] != null) throw BusinessError('Un paiement couturier ne se modifie pas : annulez-le puis refaites-le.');
+    if (amount <= 0) throw BusinessError('Le montant doit être supérieur à 0.');
+    final b = fs.batch();
+    b.update(col('cash').doc(id), {'amount': amount, 'category': category, 'description': description.trim(), 'updated': nowIso(), 'updatedBy': S.id});
+    _audit(b, 'UPDATE', 'cash', id, '${c['category']} ${money(n(c['amount']))} → $category ${money(amount)}');
+    await _commit(b);
+  }
+
+  /// Suppression d'un mouvement saisi par erreur ; un paiement couturier annulé redevient dû.
+  Future<void> cancelCash(String id, String reason) async {
+    _require(['admin']);
+    if (reason.trim().isEmpty) throw BusinessError('Indiquez le motif de la suppression.');
+    final c = await _must('cash', id, 'Mouvement');
+    if (cancelled(c)) throw BusinessError('Ce mouvement est déjà annulé.');
+    final stamp = {'cancelled': true, 'cancelReason': reason.trim(), 'cancelledAt': nowIso(), 'cancelledBy': S.id};
+    final b = fs.batch();
+    b.update(col('cash').doc(id), stamp);
+    if (c['payment'] != null) {
+      b.update(col('payments').doc(c['payment']), stamp);
+      b.update(col('orders').doc(c['order']), {'paid': FieldValue.increment(-n(c['amount']))});
+    }
+    _audit(b, 'DELETE', 'cash', id, '${c['category']} ${money(n(c['amount']))} — ${reason.trim()}');
+    await _commit(b);
+  }
+
+  // ---------- Bilan ----------
+
+  Future<Map<String, num>> totals([Period p = Period.all]) async {
+    final cash = (await list(inPeriod(col('cash'), 'created', p))).where((c) => !cancelled(c));
+    num inc = 0, out = 0;
+    for (final c in cash) {
+      if (c['kind'] == 'IN') {
+        inc += n(c['amount']);
+      } else {
+        out += n(c['amount']);
+      }
+    }
     return {'in': inc, 'out': out, 'balance': inc - out};
+  }
+
+  Future<Bilan> bilan(Period p) async {
+    final r = Bilan(p);
+    for (final c in await list(inPeriod(col('cash'), 'created', p))) {
+      if (cancelled(c)) {
+        r.cashCancelled++;
+        continue;
+      }
+      final a = n(c['amount']).toDouble(), cat = '${c['category']}';
+      if (c['kind'] == 'IN') {
+        r.income += a;
+        r.incomeByCategory[cat] = (r.incomeByCategory[cat] ?? 0) + a;
+      } else {
+        r.expense += a;
+        r.expenseByCategory[cat] = (r.expenseByCategory[cat] ?? 0) + a;
+        if (c['payment'] != null) r.tailorPayments += a;
+      }
+    }
+    for (final o in await list(inPeriod(col('orders'), 'created', p))) {
+      if (cancelled(o)) {
+        r.ordersCancelled++;
+        continue;
+      }
+      r.ordersCreated++;
+      r.piecesOrdered += n(o['qty']).toInt();
+    }
+    for (final o in await list(inPeriod(col('orders'), 'validatedAt', p))) {
+      if (cancelled(o) || o['pstatus'] != 'VALIDE') continue;
+      r.ordersValidated++;
+      final acc = n(o['accepted']).toInt();
+      r.piecesAccepted += acc;
+      r.laborValidated += acc * n(o['cost']).toDouble();
+      final t = '${o['tailorName']}';
+      r.piecesByTailor[t] = (r.piecesByTailor[t] ?? 0) + acc;
+    }
+    for (final o in await list(col('orders').where('pstatus', isEqualTo: 'VALIDE'))) {
+      r.owedNow += dueOf(o);
+    }
+    return r;
   }
 }

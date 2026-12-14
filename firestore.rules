@@ -1,0 +1,79 @@
+rules_version = '2';
+
+// Règles de sécurité Couture Manager : à coller dans la console Firebase
+// (Firestore Database > Règles > Publier).
+// Rien ne peut être effacé définitivement : les erreurs sont « supprimées » par l'administrateur
+// en les marquant annulées, et restent dans le journal.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function me() { return get(userDoc()).data; }
+    function active() { return signedIn() && exists(userDoc()) && me().active == true; }
+    function role(roles) { return active() && me().role in roles; }
+    function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }
+    function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /meta/setup {
+      allow read: if true;
+      allow create: if signedIn() && !setupDone()
+        && getAfter(userDoc()).data.role == 'admin';
+    }
+
+    match /users/{uid} {
+      allow read: if active() || (signedIn() && request.auth.uid == uid);
+      allow create: if role(['admin'])
+        || (signedIn() && request.auth.uid == uid && !setupDone()
+            && request.resource.data.role == 'admin'
+            && existsAfter(/databases/$(database)/documents/meta/setup));
+      allow update: if role(['admin']);
+    }
+
+    match /garments/{id} {
+      allow read: if active();
+      allow write: if role(['admin', 'manager']);
+    }
+
+    match /tariffs/{id} {
+      allow read: if active();
+      allow write: if role(['admin', 'manager']);
+    }
+
+    match /clients/{id} {
+      allow read: if role(['admin', 'manager', 'cashier']);
+      allow create: if role(['admin', 'manager']);
+      allow update: if role(['admin'])
+        || (role(['manager']) && !('cancelled' in request.resource.data && request.resource.data.cancelled == true));
+    }
+
+    match /orders/{id} {
+      allow read: if role(['admin', 'manager', 'cashier'])
+        || (active() && resource.data.tailor == request.auth.uid);
+      allow create: if role(['admin', 'manager']);
+      allow update: if role(['admin'])
+        || (role(['manager']) && onlyChanges(['accepted', 'pstatus', 'status', 'validatedAt', 'validatedBy', 'prodNote', 'rejectedAt']))
+        || (role(['cashier']) && onlyChanges(['paid']) && request.resource.data.paid > resource.data.paid)
+        || (role(['tailor']) && resource.data.tailor == request.auth.uid
+            && resource.data.pstatus != 'VALIDE' && resource.data.cancelled != true
+            && onlyChanges(['declared', 'pstatus', 'declaredAt'])
+            && request.resource.data.pstatus == 'A_VALIDER');
+    }
+
+    match /payments/{id} {
+      allow read: if role(['admin', 'cashier']) || (active() && resource.data.tailor == request.auth.uid);
+      allow create: if role(['admin', 'cashier']);
+      allow update: if role(['admin']);
+    }
+
+    match /cash/{id} {
+      allow read: if role(['admin', 'manager', 'cashier']);
+      allow create: if role(['admin', 'cashier']);
+      allow update: if role(['admin']);
+    }
+
+    match /audit/{id} {
+      allow read: if role(['admin']);
+      allow create: if active() && request.resource.data.user == request.auth.uid;
+    }
+  }
+}

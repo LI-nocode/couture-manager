@@ -1,15 +1,14 @@
 import 'package:couture_manager/data.dart';
 import 'package:couture_manager/main.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Laisse les requêtes SQLite (vraies E/S) se terminer puis redessine.
+late FakeFirebaseFirestore fs;
+
 Future<void> settle(WidgetTester t) async {
-  for (var i = 0; i < 5; i++) {
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
-    // Avance l'horloge pour terminer les animations de navigation.
-    await t.pump(const Duration(milliseconds: 500));
+  for (var i = 0; i < 6; i++) {
+    await t.pump(const Duration(milliseconds: 100));
   }
 }
 
@@ -17,40 +16,32 @@ Future<void> openShell(WidgetTester t, String id, String name, String role) asyn
   S.id = id;
   S.name = name;
   S.role = role;
-  // Clé unique : force un nouvel écran à chaque changement de rôle.
-  await t.pumpWidget(MaterialApp(key: UniqueKey(), home: const Shell()));
+  S.login = id;
+  await t.pumpWidget(App(key: UniqueKey(), home: const Shell()));
   await settle(t);
 }
 
 void main() {
-  sqfliteFfiInit();
-
   setUp(() async {
-    await DB.i.init(factory: databaseFactoryFfiNoIsolate, path: inMemoryDatabasePath);
-    S.clear();
+    fs = FakeFirebaseFirestore();
+    DB.i.fs = fs;
+    await fs.collection('users').doc('tailor1').set({'login': 'tailor1', 'name': 'Couturier A', 'role': 'tailor', 'active': true});
+    for (final g in defaultGarments) {
+      await fs.collection('garments').doc(g).set({'name': g, 'active': true});
+    }
   });
-  tearDown(() => DB.i.close());
 
-  testWidgets('connexion : PIN incorrect puis correct', (t) async {
-    await t.pumpWidget(const App());
-    await settle(t);
-    expect(find.text('COUTURE MANAGER'), findsOneWidget);
-
-    await t.enterText(find.byKey(const Key('login-pin')), '0000');
-    await t.tap(find.byKey(const Key('login-go')));
-    await settle(t);
-    expect(find.text('PIN incorrect'), findsOneWidget);
-
-    await t.enterText(find.byKey(const Key('login-pin')), '1234');
-    await t.tap(find.byKey(const Key('login-go')));
-    await settle(t);
-    expect(find.text('Espace investisseur'), findsOneWidget);
-    expect(S.role, 'admin');
-
-    await t.tap(find.byTooltip('Déconnexion'));
-    await settle(t);
-    expect(S.role, '');
-    expect(find.byKey(const Key('login-pin')), findsOneWidget);
+  testWidgets('administrateur : onglets, bilan et filtres par date', (t) async {
+    await openShell(t, 'admin', 'Awa', 'admin');
+    expect(find.text('Awa • Administrateur'), findsOneWidget);
+    expect(find.text('Ce mois'), findsOneWidget);
+    expect(find.textContaining('Copier le bilan'), findsOneWidget);
+    for (final tab in [Icons.assignment, Icons.person, Icons.account_balance_wallet, Icons.history, Icons.people]) {
+      await t.tap(find.byIcon(tab).last);
+      await settle(t);
+      expect(t.takeException(), isNull, reason: '$tab');
+    }
+    expect(find.text('Couturier A'), findsOneWidget);
   });
 
   testWidgets('gestionnaire : onglets et listes', (t) async {
@@ -64,36 +55,28 @@ void main() {
     expect(find.text('Tarif non défini'), findsWidgets);
   });
 
-  testWidgets('couturier : voit son travail', (t) async {
+  testWidgets('couturier : voit son travail et les mesures utiles', (t) async {
     S.id = 'manager';
     S.role = 'manager';
     await t.runAsync(() async {
-      final c = await DB.i.createClient(name: 'Fatou', measures: {'Tour de taille': '70'});
-      final g = (await DB.i.q("SELECT id FROM garments WHERE name='Jupe'")).first['id'] as String;
-      await DB.i.setTariff('tailor1', g, 1500);
-      await DB.i.createOrder(client: c, garment: g, tailor: 'tailor1', qty: 2, due: '2030-01-01');
+      final c = await DB.i.createClient(name: 'Fatou', measures: {'Tour de taille': '70', 'Dos': '40'});
+      await DB.i.setTariff('tailor1', 'Jupe', 1500);
+      await DB.i.createOrder(client: c, garment: 'Jupe', tailor: 'tailor1', qty: 2, due: '2030-01-01');
     });
     await openShell(t, 'tailor1', 'Couturier A', 'tailor');
     expect(find.text('Fatou • Jupe'), findsOneWidget);
-
     await t.tap(find.text('Fatou • Jupe'));
-    await t.pumpAndSettle();
+    await settle(t);
     expect(find.text('Tour de taille : 70 cm'), findsOneWidget);
+    expect(find.text('Dos : 40 cm'), findsNothing);
   });
 
-  testWidgets('caissière et investisseur : pages sans erreur', (t) async {
+  testWidgets('caissière : paiements et caisse', (t) async {
     await openShell(t, 'cashier', 'Caissière', 'cashier');
     expect(find.textContaining('Aucun couturier à payer'), findsOneWidget);
     await t.tap(find.text('Caisse'));
     await settle(t);
     expect(find.text('Recette'), findsOneWidget);
-
-    await openShell(t, 'admin', 'Investisseur', 'admin');
-    for (final tab in ['Finances', 'Journal', 'Équipe']) {
-      await t.tap(find.text(tab).last);
-      await settle(t);
-      expect(t.takeException(), isNull, reason: tab);
-    }
-    expect(find.text('Recette'), findsNothing); // consultation uniquement
+    expect(find.text("Aujourd'hui"), findsOneWidget);
   });
 }
