@@ -1,45 +1,49 @@
-# COUTURE MANAGER – version 1.2 (Android et iOS)
+# COUTURE MANAGER – version 2.0 (Android et iOS, données partagées en ligne)
 
-Application Flutter hors ligne (SQLite) de gestion d'atelier de couture.
+Application Flutter de gestion d'atelier de couture. Les données sont partagées en ligne entre
+les téléphones de tous les acteurs grâce à **Firebase** (Google). Sans réseau, l'application
+continue de fonctionner et envoie les opérations dès que la connexion revient.
 
-## Comptes de démonstration (PIN 1234 — à changer avant usage réel)
-- Investisseur : `admin` — pilotage, finances (consultation), journal, équipe (création, PIN, désactivation)
-- Gestionnaire : `manager` — clients et mensurations, commandes/affectations, validation, tarifs
-- Caissière : `cashier` — paiement des couturiers, recettes et dépenses
-- Couturier : `tailor1` — travaux affectés, mesures du vêtement, déclaration, suivi de ses paiements
+## Rôles
+- **Administrateur** : bilan entre deux dates (copiable pour WhatsApp), commandes, clients et finances
+  filtrables par date, journal, équipe. Il peut **modifier** une commande ou un mouvement de caisse
+  et **supprimer** une erreur (commande en double, paiement en trop, client en double) : l'opération
+  sort des totaux mais reste visible dans le journal avec son motif.
+- **Gestionnaire** : clients et mensurations, commandes/affectations, validation, tarifs.
+- **Caissière** : paiement des couturiers, recettes et dépenses.
+- **Couturier** : travaux affectés, mesures utiles au vêtement, déclaration, suivi de ses paiements.
 
-Circuit : déclaration du couturier → validation du gestionnaire → paiement par la caissière.
-Le montant dû = quantité acceptée × tarif figé au moment de l'affectation − paiements déjà faits.
+Une commande identique (même client, vêtement, couturier et quantité dans les 24 h) déclenche un
+avertissement « Commande en double ? » avant d'être enregistrée.
+
+## Mise en service de Firebase (une seule fois)
+1. https://console.firebase.google.com → **Créer un projet** (ex. `couture-manager`, Analytics inutile).
+2. **Authentication** → Commencer → **E-mail/Mot de passe** → Activer.
+3. **Firestore Database** → Créer une base de données → mode **production** → région proche
+   (ex. `africa-south1` ou `europe-west1`).
+4. Firestore → onglet **Règles** → remplacer tout par le contenu de [`firestore.rules`](firestore.rules) → **Publier**.
+5. Paramètres du projet (roue dentée) → **Vos applications** :
+   - Android, nom du package `com.couture.couture_manager` → télécharger `google-services.json` ;
+   - iOS, ID du bundle `com.couture.coutureManager` → télécharger `GoogleService-Info.plist`.
+6. Reporter les valeurs de ces deux fichiers dans [`lib/firebase_options.dart`](lib/firebase_options.dart), puis recompiler.
+
+Au premier lancement, l'application propose de **créer le compte administrateur** ; l'administrateur
+crée ensuite les comptes de l'équipe (identifiant + PIN) dans « Équipe ».
+
+Gratuit (offre Spark) pour un atelier : 50 000 lectures et 20 000 écritures par jour.
 
 ## Structure
-- `lib/data.dart` : base SQLite et toutes les règles métier (contrôles, transactions, journal d'audit).
+- `lib/data.dart` : données Firestore et toutes les règles métier (contrôles, annulations, bilan, journal).
+- `lib/auth.dart` : connexion identifiant + PIN (Firebase Authentication).
 - `lib/main.dart` : interfaces par rôle.
-- `test/` : tests automatiques (règles métier et écrans).
+- `firestore.rules` : droits de chaque rôle, vérifiés par le serveur.
+- `test/` : 22 tests automatiques (base Firestore simulée).
 
-## Commandes
-```
-flutter pub get
-flutter analyze
-flutter test
-flutter build apk --release          # Android : build/app/outputs/flutter-apk/app-release.apk
-flutter build appbundle --release    # Play Store : build/app/outputs/bundle/release/app-release.aab
-flutter build ios --release          # iOS : uniquement sur un Mac avec Xcode
-```
-
-## iOS
-iOS ne se compile que sur macOS (Xcode). Deux options :
-1. **GitHub Actions** (fourni : `.github/workflows/build.yml`) : poussez le projet sur GitHub ;
-   la compilation produit un APK, un AAB et une IPA **non signée**.
-2. **Un Mac** : `flutter build ipa` après avoir choisi votre équipe Apple dans Xcode
-   (`ios/Runner.xcworkspace` > Signing & Capabilities).
-
-Pour installer sur iPhone ou publier (TestFlight / App Store), il faut un compte Apple Developer (99 USD/an)
-et signer l'application.
-
-## Android – signature
-L'APK de release est signé avec la clé de débogage : il s'installe directement sur un téléphone,
-mais pour le Play Store il faut créer votre propre keystore (voir docs Flutter « Build and release an Android app »).
+## Compilation
+Chaque envoi sur GitHub lance `.github/workflows/build.yml` : analyse, tests, APK + AAB Android,
+IPA iOS **non signée** (à signer avec un compte Apple Developer pour l'installer sur iPhone).
 
 ## Limites
-- Données sur un seul appareil ; pas encore de synchronisation entre téléphones (`sync_queue` est prête).
-- Pas de sauvegarde distante, d'export PDF/Excel ni de notifications.
+- PIN oublié : l'administrateur désactive le compte et en crée un nouveau (changer le PIN d'un autre
+  utilisateur demanderait Cloud Functions, offre payante).
+- La toute première connexion d'un téléphone nécessite internet.

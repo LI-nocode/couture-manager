@@ -34,6 +34,15 @@ jobs:
         run: |
           flutter create --platforms=android --org com.couture --project-name couture_manager .
           sed -i 's/android:label="[^"]*"/android:label="Couture Manager"/' android/app/src/main/AndroidManifest.xml
+          # L'analyse « lint » d'Android plante sur le plugin Firebase (bug de lint) : on la saute en release.
+          cat >> android/app/build.gradle.kts <<'EOF'
+
+          android {
+              lint {
+                  checkReleaseBuilds = false
+              }
+          }
+          EOF
       - run: flutter pub get
       - run: flutter build apk --release
       - run: flutter build appbundle --release
@@ -55,7 +64,7 @@ jobs:
         run: |
           flutter create --platforms=ios --org com.couture --project-name couture_manager .
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Couture Manager" ios/Runner/Info.plist
-          cp ci/Podfile ios/Podfile
+          # Firebase exige iOS 15 minimum (dépendances en Swift Package Manager).
           sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' ios/Runner.xcodeproj/project.pbxproj
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
