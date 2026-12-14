@@ -1,0 +1,6 @@
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # Le code d'interface utilise des noms courts (c, r, s) pour les callbacks.
+    use_build_context_synchronously: true

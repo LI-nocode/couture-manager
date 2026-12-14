@@ -1,0 +1,21 @@
+name: couture_manager
+description: Application hors ligne de gestion d'atelier de couture (Android et iOS)
+publish_to: none
+version: 1.2.0+3
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  crypto: ^3.0.3
+  uuid: ^4.4.0
+  intl: ^0.20.2
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  sqflite_common_ffi: ^2.3.3
+flutter:
+  uses-material-design: true

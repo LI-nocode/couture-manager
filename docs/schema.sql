@@ -1,0 +1,11 @@
+CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,role TEXT,pin TEXT,active INTEGER DEFAULT 1);
+CREATE TABLE clients(id TEXT PRIMARY KEY,name TEXT,phone TEXT,notes TEXT,measures TEXT,created TEXT);
+CREATE TABLE garments(id TEXT PRIMARY KEY,name TEXT,active INTEGER DEFAULT 1);
+CREATE TABLE tariffs(id TEXT PRIMARY KEY,tailor TEXT,garment TEXT,cost REAL,UNIQUE(tailor,garment));
+CREATE TABLE orders(id TEXT PRIMARY KEY,client TEXT,due TEXT,note TEXT,status TEXT,created TEXT);
+CREATE TABLE items(id TEXT PRIMARY KEY,order_id TEXT,garment TEXT,tailor TEXT,qty INTEGER,cost REAL,measures_snapshot TEXT);
+CREATE TABLE production(id TEXT PRIMARY KEY,item_id TEXT,tailor TEXT,declared INTEGER DEFAULT 0,accepted INTEGER DEFAULT 0,status TEXT,note TEXT,declared_at TEXT,validated_at TEXT,validated_by TEXT);
+CREATE TABLE payments(id TEXT PRIMARY KEY,production TEXT,amount REAL,method TEXT,reference TEXT,paid_at TEXT,paid_by TEXT);
+CREATE TABLE cash(id TEXT PRIMARY KEY,kind TEXT,category TEXT,amount REAL,description TEXT,method TEXT,created TEXT,created_by TEXT);
+CREATE TABLE audit(id TEXT PRIMARY KEY,user_id TEXT,action TEXT,entity TEXT,entity_id TEXT,details TEXT,created TEXT);
+CREATE TABLE sync_queue(id TEXT PRIMARY KEY,entity TEXT,entity_id TEXT,action TEXT,payload TEXT,created TEXT,synced INTEGER DEFAULT 0);
