@@ -8,7 +8,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 Future<void> settle(WidgetTester t) async {
   for (var i = 0; i < 5; i++) {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
-    await t.pump();
+    // Avance l'horloge pour terminer les animations de navigation.
+    await t.pump(const Duration(milliseconds: 500));
   }
 }
 
@@ -16,7 +17,8 @@ Future<void> openShell(WidgetTester t, String id, String name, String role) asyn
   S.id = id;
   S.name = name;
   S.role = role;
-  await t.pumpWidget(const MaterialApp(home: Shell()));
+  // Clé unique : force un nouvel écran à chaque changement de rôle.
+  await t.pumpWidget(MaterialApp(key: UniqueKey(), home: const Shell()));
   await settle(t);
 }
 

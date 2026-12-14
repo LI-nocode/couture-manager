@@ -147,8 +147,9 @@ class _LoginState extends State<Login> {
                           const SizedBox(height: 24),
                           DropdownButtonFormField<String>(
                             key: const Key('login-user'),
+                            isExpanded: true,
                             initialValue: user,
-                            items: users!.map((u) => DropdownMenuItem(value: u['id'] as String, child: Text('${u['name']} • ${roleLabel(u['role'])}'))).toList(),
+                            items: users!.map((u) => DropdownMenuItem(value: u['id'] as String, child: Text('${u['name']} • ${roleLabel(u['role'])}', overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (v) => setState(() => user = v),
                             decoration: const InputDecoration(labelText: 'Compte'),
                           ),
