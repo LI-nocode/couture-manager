@@ -30,7 +30,7 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
-      - run: npm install --no-audit --no-fund
+      - run: cp ../firestore.rules . && npm install --no-audit --no-fund
       - run: npx firebase emulators:exec --only firestore --project demo-couture "node test.mjs"
 
   android:

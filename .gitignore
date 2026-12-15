@@ -18,3 +18,4 @@ GoogleService-Info.plist
 rules-test/node_modules/
 rules-test/package-lock.json
 *.log
+rules-test/firestore.rules
