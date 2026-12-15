@@ -62,7 +62,9 @@ service cloud.firestore {
     match /payments/{id} {
       allow read: if role(['admin', 'cashier']) || (active() && resource.data.tailor == request.auth.uid);
       allow create: if role(['admin', 'cashier']);
-      allow update: if role(['admin']);
+      // Seul l'administrateur corrige, uniquement en annulant (motif conservé)
+      allow update: if role(['admin'])
+        && onlyChanges(['cancelled', 'cancelReason', 'cancelledAt', 'cancelledBy']);
     }
 
     match /cash/{id} {
