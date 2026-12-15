@@ -33,6 +33,9 @@ class Auth {
         case 'operation-not-allowed':
           return 'Activez « E-mail/Mot de passe » dans Firebase Authentication.';
       }
+      if ('${e.message}'.contains('CONFIGURATION_NOT_FOUND')) {
+        return 'Firebase Authentication n\'est pas activé : console Firebase > Authentication > Commencer, puis activez « E-mail/Mot de passe ».';
+      }
       return 'Erreur de connexion (${e.code}).';
     }
     if (e is FirebaseException) {
