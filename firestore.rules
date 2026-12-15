@@ -7,20 +7,20 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
-    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function me() { return get(/databases/(default)/documents/users/$(request.auth.uid)).data; }
     function active() {
       return signedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && exists(/databases/(default)/documents/users/$(request.auth.uid))
         && me().active == true;
     }
     function role(roles) { return active() && me().role in roles; }
-    function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }
+    function setupDone() { return exists(/databases/(default)/documents/meta/setup); }
     function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
 
     match /meta/setup {
       allow read: if true;
       allow create: if signedIn() && !setupDone()
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+        && getAfter(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
     match /users/{uid} {
@@ -28,7 +28,7 @@ service cloud.firestore {
       allow create: if role(['admin'])
         || (signedIn() && request.auth.uid == uid && !setupDone()
             && request.resource.data.role == 'admin'
-            && existsAfter(/databases/$(database)/documents/meta/setup));
+            && existsAfter(/databases/(default)/documents/meta/setup));
       allow update: if role(['admin']);
     }
 
