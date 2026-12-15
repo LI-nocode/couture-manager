@@ -21,6 +21,18 @@ jobs:
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - run: flutter test
 
+  rules:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: rules-test } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm install --no-audit --no-fund
+      - run: npx firebase emulators:exec --only firestore --project demo-couture "node test.mjs"
+
   android:
     needs: test
     runs-on: ubuntu-latest

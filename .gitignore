@@ -14,3 +14,7 @@ release/
 
 google-services.json
 GoogleService-Info.plist
+
+rules-test/node_modules/
+rules-test/package-lock.json
+*.log
