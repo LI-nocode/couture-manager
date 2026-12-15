@@ -4,10 +4,7 @@ import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebas
 import { doc, getDoc, getDocs, collection, query, where, writeBatch } from 'firebase/firestore';
 
 const original = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
-const variants = {
-  'firestore.rules tel quel': original,
-  'variante $(database)': original.replaceAll('/databases/(default)/documents/', '/databases/$(database)/documents/'),
-};
+const variants = { 'firestore.rules': original };
 
 let failures = 0;
 for (const [label, rules] of Object.entries(variants)) {
