@@ -2,7 +2,7 @@
 
 Flutter Android + SQLite local. Chaque rôle reçoit une navigation distincte.
 
-- Investisseur (`admin`) : indicateurs agrégés, journal d'audit, équipe.
+- Administrateur (`admin`) : indicateurs agrégés, journal d'audit, équipe.
 - Gestionnaire : clients/mesures, commandes/affectations, validation, tarifs.
 - Caissière : paiements des couturiers après validation, dépenses et caisse.
 - Couturier : travaux affectés, mesures filtrées par type de vêtement, déclaration de production.
