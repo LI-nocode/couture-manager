@@ -7,10 +7,10 @@ class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform =>
       kIsWeb ? web : (defaultTargetPlatform == TargetPlatform.iOS ? ios : android);
 
-  // Version web (navigateur, iPhone via Safari) : rempli à partir de la console Firebase > application Web.
+  // Version web (navigateur, iPhone via Safari) : application « Couture Manager Web » du projet Firebase.
   static const web = FirebaseOptions(
-    apiKey: 'A_REMPLIR',
-    appId: 'A_REMPLIR',
+    apiKey: 'AIzaSyBcZWtDx27K-ORy9yeS-GyWpDBtzU1YdZ8',
+    appId: '1:271308247471:web:fe3f4670dfdc3874121f5a',
     messagingSenderId: '271308247471',
     projectId: 'couture-manager-b0642',
     authDomain: 'couture-manager-b0642.firebaseapp.com',
