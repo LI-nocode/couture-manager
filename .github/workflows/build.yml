@@ -68,6 +68,7 @@ jobs:
   web:
     needs: test
     runs-on: ubuntu-latest
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -84,6 +85,16 @@ jobs:
         with:
           name: web
           path: build/web
+      # Copie du site compilé sur la branche « web-build » (récupérée ensuite pour la mise en ligne Firebase).
+      - name: Publier sur la branche web-build
+        run: |
+          cd build/web
+          git init -q -b web-build
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site web compilé depuis ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" web-build
 
   ios:
     needs: test
