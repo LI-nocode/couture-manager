@@ -12,6 +12,7 @@ Ce document retrace tout ce qui a été fait jusqu'à la version 2 et explique c
 | Tests automatiques | `test/` (application) et `rules-test/` (règles de sécurité) |
 | Règles de sécurité Firebase | `firestore.rules` → à copier dans la console Firebase |
 | Compilation automatique | `.github/workflows/build.yml` (GitHub Actions) |
+| Version web (iPhone, ordinateur) | https://couture-manager-b0642.web.app |
 | Fichiers à installer | `release/` : `CoutureManager-v2-Android.apk`, `CoutureManager-v2-PlayStore.aab`, `CoutureManager-v2-iPhone-non-signe.ipa` |
 | Dépôt GitHub (privé) | https://github.com/LI-nocode/couture-manager (compte **LI-nocode**) |
 | Projet Firebase | **couture-manager-b0642** : https://console.firebase.google.com/project/couture-manager-b0642 |
@@ -99,9 +100,25 @@ Problèmes de compilation rencontrés et réglés : analyse « lint » Android q
 
 ---
 
-## 5. iPhone
+## 5. iPhone → version web
 
-Le fichier `.ipa` est **non signé** : il ne s'installe pas tel quel. Il faut un **compte Apple Developer** (99 $/an) et un Mac (ou un service en ligne) pour le signer, puis le distribuer via **TestFlight** ou l'App Store.
+Le fichier `.ipa` est **non signé** et ne s'installe pas sur iPhone (il faudrait un compte Apple Developer à 99 $/an et TestFlight).
+**Solution retenue : la version web**, gratuite, qui partage les mêmes données :
+
+**Adresse : https://couture-manager-b0642.web.app**
+
+Sur iPhone :
+1. Ouvrir l'adresse dans **Safari** (pas Chrome).
+2. Toucher le bouton **Partager** (carré avec une flèche vers le haut).
+3. Choisir **« Sur l'écran d'accueil »**, puis **Ajouter**.
+4. L'icône « Couture » apparaît comme une application ; se connecter avec son identifiant et son PIN.
+
+Elle fonctionne aussi sur ordinateur (Chrome, Edge, Firefox) et sur Android.
+
+**Mettre à jour la version web** (après une modification) :
+1. Pousser le code sur GitHub : la compilation dépose le site sur la branche `web-build`.
+2. Sur ce PC, Claude récupère cette branche dans `build/web` puis met en ligne avec l'outil Firebase installé dans `..\fbtools` (`firebase deploy --only hosting`).
+3. Si l'outil n'est plus connecté : double-cliquer sur `connexion-firebase.bat` (dossier « python application couture »), répondre **n** aux questions et se connecter avec le compte Google du projet Firebase.
 
 ## 6. Play Store
 
