@@ -65,6 +65,26 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/bundle/release/app-release.aab
 
+  web:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Générer le projet web
+        run: |
+          flutter create --platforms=web --org com.couture --project-name couture_manager .
+          sed -i 's|<title>[^<]*</title>|<title>Couture Manager</title>|' web/index.html
+          sed -i 's|content="couture_manager"|content="Couture Manager"|g' web/index.html
+          jq '.name="Couture Manager" | .short_name="Couture" | .description="Gestion de l atelier de couture" | .theme_color="#145c50" | .background_color="#ffffff"' web/manifest.json > m.json && mv m.json web/manifest.json
+      - run: flutter pub get
+      - run: flutter build web --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: build/web
+
   ios:
     needs: test
     runs-on: macos-latest

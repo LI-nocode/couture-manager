@@ -4,7 +4,18 @@ import 'package:flutter/foundation.dart';
 /// Paramètres du projet Firebase (console Firebase > Paramètres du projet > Vos applications).
 /// Ce ne sont pas des secrets : la sécurité repose sur les règles Firestore (firestore.rules).
 class DefaultFirebaseOptions {
-  static FirebaseOptions get currentPlatform => defaultTargetPlatform == TargetPlatform.iOS ? ios : android;
+  static FirebaseOptions get currentPlatform =>
+      kIsWeb ? web : (defaultTargetPlatform == TargetPlatform.iOS ? ios : android);
+
+  // Version web (navigateur, iPhone via Safari) : rempli à partir de la console Firebase > application Web.
+  static const web = FirebaseOptions(
+    apiKey: 'A_REMPLIR',
+    appId: 'A_REMPLIR',
+    messagingSenderId: '271308247471',
+    projectId: 'couture-manager-b0642',
+    authDomain: 'couture-manager-b0642.firebaseapp.com',
+    storageBucket: 'couture-manager-b0642.firebasestorage.app',
+  );
 
   static bool get configured => !android.apiKey.startsWith('A_REMPLIR');
 
